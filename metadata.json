@@ -1,0 +1,6 @@
+{
+  "name": "Bike Control",
+  "description": "Operate your ESP32-equipped bike over Bluetooth or WiFi with power, indicators, hazard, headlight, and hold-to-use horn.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

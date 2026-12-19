@@ -1,0 +1,101 @@
+<resources>
+    <string name="app_name">Bike Control</string>
+
+    <!-- Header & Status -->
+    <string name="status_not_connected">Not connected</string>
+    <string name="status_connecting">Connecting to %1$s…</string>
+    <string name="status_connected">Connected • %1$s</string>
+    <string name="status_connected_via">Connected via %1$s • %2$s</string>
+    <string name="status_local_preview">Not connected • Local controls active</string>
+    <string name="cd_open_settings">ESP32 connection settings</string>
+
+    <!-- Transport Tabs & Actions -->
+    <string name="tab_bluetooth">Bluetooth</string>
+    <string name="tab_wifi">WiFi</string>
+    <string name="action_scan">Scan</string>
+    <string name="action_scanning">Scanning</string>
+    <string name="action_connect">Connect</string>
+    <string name="action_connecting">Linking</string>
+    <string name="action_disconnect">Disconnect</string>
+    <string name="action_enable_bt">Turn On BT</string>
+    <string name="action_grant_permission">Grant</string>
+    <string name="action_direct_ip">Direct IP</string>
+
+    <!-- Device List Subtitles & States -->
+    <string name="device_type_ble">Bluetooth LE</string>
+    <string name="device_type_classic">Bluetooth</string>
+    <string name="device_type_dual">Bluetooth Dual</string>
+    <string name="device_type_paired">Paired</string>
+    <string name="device_type_wifi">WiFi</string>
+    <string name="device_type_wifi_open">WiFi • Open</string>
+    <string name="device_type_wifi_connected">Current WiFi</string>
+    <string name="device_signal_dbm">%1$d dBm</string>
+    <string name="empty_bt_title">No Bluetooth devices found</string>
+    <string name="empty_bt_subtitle">Power on your Bike ESP32 and tap Scan.</string>
+    <string name="empty_wifi_title">No WiFi networks found</string>
+    <string name="empty_wifi_subtitle">Tap Scan to discover nearby networks or connect by Direct IP.</string>
+    <string name="bt_disabled_title">Bluetooth is turned off</string>
+    <string name="bt_disabled_subtitle">Enable Bluetooth to find your Bike ESP32.</string>
+    <string name="bt_unavailable_title">Bluetooth unavailable</string>
+    <string name="bt_unavailable_subtitle">This device does not report a Bluetooth radio.</string>
+    <string name="wifi_disabled_title">WiFi is turned off</string>
+    <string name="wifi_disabled_subtitle">Turn on WiFi or use Bluetooth to connect.</string>
+    <string name="wifi_unavailable_title">WiFi unavailable</string>
+    <string name="wifi_unavailable_subtitle">This device does not report a WiFi radio.</string>
+    <string name="permission_bt_title">Bluetooth access needed</string>
+    <string name="permission_bt_subtitle">Allow nearby device scanning to discover your ESP32.</string>
+    <string name="permission_wifi_title">Location / WiFi access needed</string>
+    <string name="permission_wifi_subtitle">Android requires permission to read nearby WiFi networks.</string>
+    <string name="unnamed_device">Unnamed Device</string>
+
+    <!-- Primary Controls -->
+    <string name="label_power">Power</string>
+    <string name="power_state_off">Bike is OFF</string>
+    <string name="power_state_on">Bike is ON</string>
+    <string name="label_left">Left</string>
+    <string name="label_hazard">Hazard</string>
+    <string name="label_right">Right</string>
+    <string name="label_headlight">Headlight</string>
+    <string name="state_on">On</string>
+    <string name="state_off">Off</string>
+    <string name="label_horn">HORN</string>
+    <string name="horn_hint_off">Power on to use the horn</string>
+    <string name="horn_hint_ready">Hold to sound the horn</string>
+    <string name="horn_hint_active">Horn active — release to stop</string>
+    <string name="power_required_hint">Turn Power ON first</string>
+
+    <!-- Content Descriptions -->
+    <string name="cd_power_icon">Bike power icon</string>
+    <string name="cd_left_indicator">Left turn indicator</string>
+    <string name="cd_hazard_indicator">Hazard lights</string>
+    <string name="cd_right_indicator">Right turn indicator</string>
+    <string name="cd_headlight_icon">Bike headlight</string>
+    <string name="cd_horn_button">Hold to sound bike horn</string>
+    <string name="cd_close">Close</string>
+
+    <!-- WiFi Password / Direct IP Dialogs -->
+    <string name="dialog_wifi_password_title">Connect to %1$s</string>
+    <string name="dialog_wifi_password_label">WiFi Password</string>
+    <string name="dialog_wifi_password_hint">Leave empty if open AP</string>
+    <string name="dialog_cancel">Cancel</string>
+    <string name="dialog_save">Save</string>
+    <string name="dialog_connect">Connect</string>
+
+    <!-- Settings Sheet -->
+    <string name="settings_title">ESP32 Settings</string>
+    <string name="settings_subtitle">Match your ESP32 firmware protocol and endpoints.</string>
+    <string name="settings_section_wifi">WiFi Control Endpoint</string>
+    <string name="settings_wifi_ip">ESP32 IP Address</string>
+    <string name="settings_wifi_port">Port</string>
+    <string name="settings_wifi_protocol">Protocol</string>
+    <string name="settings_protocol_http">HTTP GET</string>
+    <string name="settings_protocol_tcp">TCP Socket</string>
+    <string name="settings_wifi_path">HTTP Path</string>
+    <string name="settings_section_ble">Bluetooth LE UUIDs</string>
+    <string name="settings_ble_service">Service UUID</string>
+    <string name="settings_ble_tx">Write Characteristic UUID</string>
+    <string name="settings_section_commands">Command Strings</string>
+    <string name="settings_last_command">Command Log</string>
+    <string name="settings_no_commands">No commands sent yet.</string>
+    <string name="settings_reset_defaults">Reset Defaults</string>
+</resources>
