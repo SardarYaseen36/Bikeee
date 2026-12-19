@@ -17,6 +17,7 @@ import android.net.wifi.WifiNetworkSpecifier
 import android.os.Build
 import android.util.Log
 import androidx.core.content.ContextCompat
+import com.example.model.BikeStatusResponse
 import com.example.model.Esp32Config
 import com.example.model.NearbyDevice
 import com.example.model.RadioStatus
@@ -29,27 +30,36 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
+import okhttp3.FormBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import org.json.JSONObject
 import java.io.IOException
 import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
-import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
 
 sealed interface WifiConnectionEvent {
-    data class Connected(val id: String, val name: String, val detail: String) : WifiConnectionEvent
+    data class Connected(
+        val id: String,
+        val name: String,
+        val detail: String,
+        val isAuthenticated: Boolean
+    ) : WifiConnectionEvent
     data class Disconnected(val id: String?, val reason: String?) : WifiConnectionEvent
     data class Error(val id: String?, val message: String) : WifiConnectionEvent
+    data class AuthRequired(val id: String?) : WifiConnectionEvent
 }
 
 class WifiEsp32Client(
     private val context: Context,
     private val scope: CoroutineScope,
-    private val onConnectionEvent: (WifiConnectionEvent) -> Unit
+    private val onConnectionEvent: (WifiConnectionEvent) -> Unit,
+    private val onBikeStatusUpdate: (BikeStatusResponse) -> Unit
 ) {
     private val wifiManager: WifiManager? =
         context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -70,11 +80,17 @@ class WifiEsp32Client(
     private var activeEndpointId: String? = null
     private var isReceiverRegistered = false
     private var scanTimeoutJob: Job? = null
+    private var statusPollingJob: Job? = null
+
+    // Cookie session authentication for CD70 Smart Bike ("bikeAuth=CD70OK")
+    private var authCookie: String? = "bikeAuth=CD70OK"
 
     private val baseOkHttpClient: OkHttpClient = OkHttpClient.Builder()
-        .connectTimeout(3, TimeUnit.SECONDS)
-        .readTimeout(3, TimeUnit.SECONDS)
-        .writeTimeout(3, TimeUnit.SECONDS)
+        .followRedirects(false)
+        .followSslRedirects(false)
+        .connectTimeout(3500, TimeUnit.MILLISECONDS)
+        .readTimeout(3500, TimeUnit.MILLISECONDS)
+        .writeTimeout(3500, TimeUnit.MILLISECONDS)
         .build()
 
     private val wifiScanReceiver = object : BroadcastReceiver() {
@@ -148,10 +164,11 @@ class WifiEsp32Client(
         val deduped = LinkedHashMap<String, NearbyDevice>()
 
         if (!currentSsid.isNullOrBlank()) {
+            val isCd70 = currentSsid.equals(Esp32Config.DEFAULT_WIFI_SSID, ignoreCase = true)
             deduped[currentSsid] = NearbyDevice(
                 id = "wifi:$currentSsid",
                 name = currentSsid,
-                subtitle = "Current WiFi",
+                subtitle = if (isCd70) "CD70 Smart Bike • Current WiFi" else "Current WiFi",
                 transport = TransportMode.WIFI,
                 isCurrentWifi = true,
                 isOpenWifi = false
@@ -167,9 +184,11 @@ class WifiEsp32Client(
             }
             val isOpen = isOpenSecurity(result.capabilities.orEmpty())
             val isCurrent = ssid == currentSsid
+            val isCd70 = ssid.equals(Esp32Config.DEFAULT_WIFI_SSID, ignoreCase = true)
             val subtitleParts = mutableListOf<String>()
             when {
-                isCurrent -> subtitleParts.add("Current WiFi")
+                isCurrent -> subtitleParts.add(if (isCd70) "CD70 Bike • Connected" else "Current WiFi")
+                isCd70 -> subtitleParts.add("CD70 Smart Bike • WiFi")
                 isOpen -> subtitleParts.add("WiFi • Open")
                 else -> subtitleParts.add("WiFi")
             }
@@ -187,7 +206,8 @@ class WifiEsp32Client(
         }
 
         val sorted = deduped.values.sortedWith(
-            compareByDescending<NearbyDevice> { it.looksLikeEsp32 }
+            compareByDescending<NearbyDevice> { it.isCd70DefaultSsid }
+                .thenByDescending { it.looksLikeEsp32 }
                 .thenByDescending { it.isCurrentWifi }
                 .thenByDescending { it.rssiDbm ?: -200 }
                 .thenBy { it.name.lowercase() }
@@ -211,7 +231,8 @@ class WifiEsp32Client(
                                     WifiConnectionEvent.Connected(
                                         id = activeEndpointId.orEmpty(),
                                         name = config.wifiIp,
-                                        detail = "TCP • ${config.wifiIp}:${config.wifiPort}"
+                                        detail = "TCP • ${config.wifiIp}:${config.wifiPort}",
+                                        isAuthenticated = true
                                     )
                                 )
                             },
@@ -229,25 +250,43 @@ class WifiEsp32Client(
                 }
 
                 WifiProtocol.HTTP_GET -> {
-                    val reachable = checkTcpReachable(config.wifiIp, config.wifiPort, network = null)
+                    // Test connection & authenticate via PIN if needed
+                    val authResult = loginPin(config.dashboardPin, config)
                     withContext(Dispatchers.Main) {
-                        if (reachable) {
-                            onConnectionEvent(
-                                WifiConnectionEvent.Connected(
-                                    id = activeEndpointId.orEmpty(),
-                                    name = config.wifiIp,
-                                    detail = "HTTP • ${config.wifiIp}:${config.wifiPort}"
+                        authResult.fold(
+                            onSuccess = {
+                                onConnectionEvent(
+                                    WifiConnectionEvent.Connected(
+                                        id = activeEndpointId.orEmpty(),
+                                        name = config.wifiSsid.ifBlank { config.wifiIp },
+                                        detail = "HTTP • ${config.wifiIp}:${config.wifiPort}",
+                                        isAuthenticated = true
+                                    )
                                 )
-                            )
-                        } else {
-                            activeEndpointId = null
-                            onConnectionEvent(
-                                WifiConnectionEvent.Error(
-                                    null,
-                                    "Cannot reach ESP32 at ${config.wifiIp}:${config.wifiPort}"
-                                )
-                            )
-                        }
+                                startStatusPolling()
+                            },
+                            onFailure = { err ->
+                                if (err.message?.contains("PIN") == true || err.message?.contains("401") == true) {
+                                    onConnectionEvent(
+                                        WifiConnectionEvent.Connected(
+                                            id = activeEndpointId.orEmpty(),
+                                            name = config.wifiSsid.ifBlank { config.wifiIp },
+                                            detail = "PIN Required • ${config.wifiIp}",
+                                            isAuthenticated = false
+                                        )
+                                    )
+                                    onConnectionEvent(WifiConnectionEvent.AuthRequired(activeEndpointId))
+                                } else {
+                                    activeEndpointId = null
+                                    onConnectionEvent(
+                                        WifiConnectionEvent.Error(
+                                            null,
+                                            "Cannot reach CD70 ESP32 at ${config.wifiIp}:${config.wifiPort}"
+                                        )
+                                    )
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -279,9 +318,17 @@ class WifiEsp32Client(
             return
         }
 
+        val effectivePassword = if (password.isNotBlank()) {
+            password
+        } else if (device.isCd70DefaultSsid) {
+            config.wifiPassword.ifBlank { Esp32Config.DEFAULT_WIFI_PASSWORD }
+        } else {
+            ""
+        }
+
         val specifierBuilder = WifiNetworkSpecifier.Builder().setSsid(device.name)
-        if (!device.isOpenWifi && password.isNotBlank()) {
-            specifierBuilder.setWpa2Passphrase(password)
+        if (!device.isOpenWifi && effectivePassword.isNotBlank()) {
+            specifierBuilder.setWpa2Passphrase(effectivePassword)
         }
 
         val request = NetworkRequest.Builder()
@@ -294,20 +341,31 @@ class WifiEsp32Client(
             override fun onAvailable(network: Network) {
                 boundNetwork = network
                 scope.launch(Dispatchers.IO) {
-                    val detail = when (config.wifiProtocol) {
-                        WifiProtocol.HTTP_GET -> "HTTP • ${config.wifiIp}:${config.wifiPort}"
-                        WifiProtocol.TCP_SOCKET -> {
-                            openTcpSocket(config.wifiIp, config.wifiPort, network)
-                            "TCP • ${config.wifiIp}:${config.wifiPort}"
-                        }
-                    }
+                    val authResult = loginPin(config.dashboardPin, config)
                     withContext(Dispatchers.Main) {
-                        onConnectionEvent(
-                            WifiConnectionEvent.Connected(
-                                id = device.id,
-                                name = device.name,
-                                detail = detail
-                            )
+                        authResult.fold(
+                            onSuccess = {
+                                onConnectionEvent(
+                                    WifiConnectionEvent.Connected(
+                                        id = device.id,
+                                        name = device.name,
+                                        detail = "HTTP • ${config.wifiIp}",
+                                        isAuthenticated = true
+                                    )
+                                )
+                                startStatusPolling()
+                            },
+                            onFailure = {
+                                onConnectionEvent(
+                                    WifiConnectionEvent.Connected(
+                                        id = device.id,
+                                        name = device.name,
+                                        detail = "PIN Required • ${config.wifiIp}",
+                                        isAuthenticated = false
+                                    )
+                                )
+                                onConnectionEvent(WifiConnectionEvent.AuthRequired(device.id))
+                            }
                         )
                     }
                 }
@@ -345,33 +403,258 @@ class WifiEsp32Client(
         }
     }
 
-    suspend fun sendCommand(command: String): Result<Unit> = withContext(Dispatchers.IO) {
-        val config = activeConfig
-        when (config.wifiProtocol) {
-            WifiProtocol.HTTP_GET -> sendHttpCommand(command, config)
-            WifiProtocol.TCP_SOCKET -> sendTcpCommand(command, config)
-        }
-    }
+    // ---------------- ESP32 CD70 API CALLS ----------------
 
-    private fun sendHttpCommand(command: String, config: Esp32Config): Result<Unit> {
-        val encoded = URLEncoder.encode(command, Charsets.UTF_8.name())
-        val path = if (config.httpPath.startsWith("/")) config.httpPath else "/${config.httpPath}"
-        val url = "http://${config.wifiIp}:${config.wifiPort}$path?v=$encoded"
-        val client = boundNetwork?.let { network ->
-            baseOkHttpClient.newBuilder().socketFactory(network.socketFactory).build()
-        } ?: baseOkHttpClient
+    suspend fun loginPin(pin: String, config: Esp32Config = activeConfig): Result<Unit> = withContext(Dispatchers.IO) {
+        val url = "http://${config.wifiIp}:${config.wifiPort}/login"
+        val client = getHttpClient()
 
-        return try {
-            val request = Request.Builder().url(url).get().build()
+        val formBody = FormBody.Builder()
+            .add("pin", pin.trim())
+            .build()
+
+        val request = Request.Builder()
+            .url(url)
+            .post(formBody)
+            .build()
+
+        try {
             client.newCall(request).execute().use { response ->
-                if (response.isSuccessful) {
+                val code = response.code
+                // Successful login redirects to / with 303 or responds with Set-Cookie: bikeAuth=CD70OK
+                if (code == 303 || code == 200 || code == 302) {
+                    val cookie = response.header("Set-Cookie") ?: "bikeAuth=CD70OK"
+                    authCookie = cookie.split(";").firstOrNull() ?: "bikeAuth=CD70OK"
                     Result.success(Unit)
+                } else if (code == 401) {
+                    Result.failure(IllegalStateException("Incorrect PIN ($pin)"))
                 } else {
-                    Result.failure(IOException("HTTP ${response.code}"))
+                    Result.failure(IOException("Login failed with HTTP $code"))
                 }
             }
         } catch (e: Exception) {
             Result.failure(e)
+        }
+    }
+
+    suspend fun fetchStatus(): Result<BikeStatusResponse> = withContext(Dispatchers.IO) {
+        val config = activeConfig
+        val url = "http://${config.wifiIp}:${config.wifiPort}/api/status"
+        val client = getHttpClient()
+
+        val reqBuilder = Request.Builder().url(url).get()
+        authCookie?.let { reqBuilder.addHeader("Cookie", it) }
+
+        try {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code == 401) {
+                    // Try auto login once with configured PIN
+                    val reauth = loginPin(config.dashboardPin, config)
+                    if (reauth.isSuccess) {
+                        return@withContext fetchStatus()
+                    }
+                    withContext(Dispatchers.Main) {
+                        onConnectionEvent(WifiConnectionEvent.AuthRequired(activeEndpointId))
+                    }
+                    return@withContext Result.failure(IllegalStateException("Login required (401)"))
+                }
+
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IOException("Status error: HTTP ${resp.code}"))
+                }
+
+                val body = resp.body?.string().orEmpty()
+                val parsed = parseStatusJson(body)
+                withContext(Dispatchers.Main) {
+                    onBikeStatusUpdate(parsed)
+                }
+                Result.success(parsed)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun setPower(state: Boolean): Result<BikeStatusResponse> =
+        callControlEndpoint("/api/power", state)
+
+    suspend fun setKillSwitch(state: Boolean): Result<BikeStatusResponse> =
+        callControlEndpoint("/api/killSwitch", state)
+
+    suspend fun setLeftIndicator(state: Boolean): Result<BikeStatusResponse> =
+        callControlEndpoint("/api/left", state)
+
+    suspend fun setRightIndicator(state: Boolean): Result<BikeStatusResponse> =
+        callControlEndpoint("/api/right", state)
+
+    suspend fun setHazard(state: Boolean): Result<BikeStatusResponse> =
+        callControlEndpoint("/api/hazard", state)
+
+    suspend fun setHeadlight(state: Boolean): Result<BikeStatusResponse> =
+        callControlEndpoint("/api/headlight", state)
+
+    suspend fun setParkingLight(state: Boolean): Result<BikeStatusResponse> =
+        callControlEndpoint("/api/parkingLight", state)
+
+    suspend fun triggerHorn(): Result<BikeStatusResponse> = withContext(Dispatchers.IO) {
+        val config = activeConfig
+        val url = "http://${config.wifiIp}:${config.wifiPort}/api/horn?state=1"
+        val client = getHttpClient()
+
+        val reqBuilder = Request.Builder().url(url).get()
+        authCookie?.let { reqBuilder.addHeader("Cookie", it) }
+
+        try {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code == 401) {
+                    loginPin(config.dashboardPin, config)
+                    return@withContext triggerHorn()
+                }
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IOException("Horn error HTTP ${resp.code}"))
+                }
+                val body = resp.body?.string().orEmpty()
+                val status = parseStatusJson(body)
+                withContext(Dispatchers.Main) {
+                    onBikeStatusUpdate(status)
+                }
+                Result.success(status)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    suspend fun updateSettingsOnEsp32(ssid: String, wifiPass: String, loginPin: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val config = activeConfig
+        val url = "http://${config.wifiIp}:${config.wifiPort}/api/settings"
+        val client = getHttpClient()
+
+        val formBody = FormBody.Builder()
+            .add("ssid", ssid.trim())
+            .add("wifiPass", wifiPass)
+            .add("loginPIN", loginPin.trim())
+            .build()
+
+        val reqBuilder = Request.Builder().url(url).post(formBody)
+        authCookie?.let { reqBuilder.addHeader("Cookie", it) }
+
+        try {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code == 401) {
+                    loginPin(config.dashboardPin, config)
+                    return@withContext updateSettingsOnEsp32(ssid, wifiPass, loginPin)
+                }
+                if (resp.isSuccessful) {
+                    Result.success(Unit)
+                } else {
+                    Result.failure(IOException("Settings failed HTTP ${resp.code}"))
+                }
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private suspend fun callControlEndpoint(path: String, state: Boolean): Result<BikeStatusResponse> = withContext(Dispatchers.IO) {
+        val config = activeConfig
+        val stateParam = if (state) "1" else "0"
+        val url = "http://${config.wifiIp}:${config.wifiPort}$path?state=$stateParam"
+        val client = getHttpClient()
+
+        val reqBuilder = Request.Builder().url(url).get()
+        authCookie?.let { reqBuilder.addHeader("Cookie", it) }
+
+        try {
+            client.newCall(reqBuilder.build()).execute().use { resp ->
+                if (resp.code == 401) {
+                    val relogin = loginPin(config.dashboardPin, config)
+                    if (relogin.isSuccess) {
+                        return@withContext callControlEndpoint(path, state)
+                    }
+                    withContext(Dispatchers.Main) {
+                        onConnectionEvent(WifiConnectionEvent.AuthRequired(activeEndpointId))
+                    }
+                    return@withContext Result.failure(IllegalStateException("Login required (401)"))
+                }
+
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(IOException("HTTP ${resp.code} on $path"))
+                }
+
+                val body = resp.body?.string().orEmpty()
+                val parsed = parseStatusJson(body)
+                withContext(Dispatchers.Main) {
+                    onBikeStatusUpdate(parsed)
+                }
+                Result.success(parsed)
+            }
+        } catch (e: Exception) {
+            Result.failure(e)
+        }
+    }
+
+    private fun parseStatusJson(raw: String): BikeStatusResponse = runCatching {
+        val obj = JSONObject(raw)
+        BikeStatusResponse(
+            left = obj.optBoolean("left", false),
+            right = obj.optBoolean("right", false),
+            hazard = obj.optBoolean("hazard", false),
+            horn = obj.optBoolean("horn", false),
+            headlight = obj.optBoolean("headlight", false),
+            parkingLight = obj.optBoolean("parkingLight", obj.optBoolean("parking", false)),
+            killSwitch = obj.optBoolean("killSwitch", false),
+            power = obj.optBoolean("power", false)
+        )
+    }.getOrDefault(BikeStatusResponse())
+
+    private fun startStatusPolling() {
+        statusPollingJob?.cancel()
+        statusPollingJob = scope.launch(Dispatchers.IO) {
+            while (isActive && activeEndpointId != null) {
+                delay(1500L)
+                try {
+                    fetchStatus()
+                } catch (_: Exception) {
+                }
+            }
+        }
+    }
+
+    private fun getHttpClient(): OkHttpClient {
+        return boundNetwork?.let { network ->
+            baseOkHttpClient.newBuilder().socketFactory(network.socketFactory).build()
+        } ?: baseOkHttpClient
+    }
+
+    suspend fun sendCommand(command: String): Result<Unit> = withContext(Dispatchers.IO) {
+        val config = activeConfig
+        when (config.wifiProtocol) {
+            WifiProtocol.HTTP_GET -> {
+                // If it's a standard CD70 command, map to REST endpoint
+                when (command) {
+                    config.cmdPowerOn -> setPower(true).map { }
+                    config.cmdPowerOff -> setPower(false).map { }
+                    config.cmdKillSwitchOn -> setKillSwitch(true).map { }
+                    config.cmdKillSwitchOff -> setKillSwitch(false).map { }
+                    config.cmdIndicatorLeft -> setLeftIndicator(true).map { }
+                    config.cmdIndicatorRight -> setRightIndicator(true).map { }
+                    config.cmdIndicatorHazard -> setHazard(true).map { }
+                    config.cmdIndicatorOff -> {
+                        setLeftIndicator(false)
+                        setRightIndicator(false)
+                        setHazard(false).map { }
+                    }
+                    config.cmdHeadlightOn -> setHeadlight(true).map { }
+                    config.cmdHeadlightOff -> setHeadlight(false).map { }
+                    config.cmdParkingLightOn -> setParkingLight(true).map { }
+                    config.cmdParkingLightOff -> setParkingLight(false).map { }
+                    config.cmdHornOn -> triggerHorn().map { }
+                    config.cmdHornOff -> Result.success(Unit)
+                    else -> fetchStatus().map { }
+                }
+            }
+            WifiProtocol.TCP_SOCKET -> sendTcpCommand(command, config)
         }
     }
 
@@ -407,19 +690,9 @@ class WifiEsp32Client(
         }
     }
 
-    private fun checkTcpReachable(ip: String, port: Int, network: Network?): Boolean {
-        return try {
-            val socket = network?.socketFactory?.createSocket() ?: Socket()
-            socket.use {
-                it.connect(InetSocketAddress(ip, port), 2000)
-            }
-            true
-        } catch (_: Exception) {
-            false
-        }
-    }
-
     fun disconnect(notify: Boolean = true) {
+        statusPollingJob?.cancel()
+        statusPollingJob = null
         val had = activeEndpointId != null || tcpSocket != null || networkCallback != null
         activeEndpointId = null
         closeTcp()

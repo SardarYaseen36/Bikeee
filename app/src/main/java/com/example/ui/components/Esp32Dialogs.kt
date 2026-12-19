@@ -12,6 +12,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -19,6 +20,9 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Lock
+import androidx.compose.material.icons.rounded.Sync
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -79,12 +83,98 @@ private fun darkTextFieldColors() = OutlinedTextFieldDefaults.colors(
 )
 
 @Composable
+fun PinLoginDialog(
+    initialPin: String,
+    onDismiss: () -> Unit,
+    onLogin: (String) -> Unit
+) {
+    var pin by remember(initialPin) { mutableStateOf(initialPin.ifBlank { Esp32Config.DEFAULT_DASHBOARD_PIN }) }
+
+    Dialog(onDismissRequest = onDismiss) {
+        Surface(
+            shape = RoundedCornerShape(24.dp),
+            color = SlateSurface,
+            border = BorderStroke(1.5.dp, HairlineBorder)
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(22.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Lock,
+                        contentDescription = null,
+                        tint = TealPrimary,
+                        modifier = Modifier.size(24.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.dialog_pin_title),
+                        style = MaterialTheme.typography.titleLarge,
+                        color = TextPrimary
+                    )
+                }
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = stringResource(R.string.dialog_pin_subtitle),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = TextSecondary
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                OutlinedTextField(
+                    value = pin,
+                    onValueChange = { value -> pin = value.filter { it.isDigit() } },
+                    label = { Text(stringResource(R.string.dialog_pin_label)) },
+                    placeholder = { Text(stringResource(R.string.dialog_pin_hint)) },
+                    singleLine = true,
+                    keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                    visualTransformation = PasswordVisualTransformation(),
+                    colors = darkTextFieldColors(),
+                    shape = RoundedCornerShape(14.dp),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("pin_login_input")
+                )
+                Spacer(modifier = Modifier.height(20.dp))
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.End
+                ) {
+                    TextButton(onClick = onDismiss) {
+                        Text(stringResource(R.string.dialog_cancel), color = TextSecondary)
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Button(
+                        onClick = { onLogin(pin) },
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = TealPrimary,
+                            contentColor = ObsidianBg
+                        ),
+                        shape = RoundedCornerShape(12.dp),
+                        modifier = Modifier.testTag("pin_login_button")
+                    ) {
+                        Text(stringResource(R.string.dialog_pin_login))
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 fun WifiPasswordDialog(
     device: NearbyDevice,
     onDismiss: () -> Unit,
     onConnect: (String) -> Unit
 ) {
-    var password by remember(device.id) { mutableStateOf("") }
+    var password by remember(device.id) {
+        mutableStateOf(
+            if (device.isCd70DefaultSsid) Esp32Config.DEFAULT_WIFI_PASSWORD else ""
+        )
+    }
 
     Dialog(onDismissRequest = onDismiss) {
         Surface(
@@ -175,7 +265,7 @@ fun DirectIpDialog(
                 )
                 Spacer(modifier = Modifier.height(6.dp))
                 Text(
-                    text = "Connect directly to your ESP32 hotspot or LAN address (default 192.168.4.1).",
+                    text = "Connect directly to CD70 ESP32 SoftAP (default 192.168.4.1:80).",
                     style = MaterialTheme.typography.bodySmall,
                     color = TextSecondary
                 )
@@ -238,26 +328,55 @@ fun Esp32SettingsSheet(
     config: Esp32Config,
     commandLog: List<CommandLogEntry>,
     onSave: (Esp32Config) -> Unit,
+    onPushToEsp32: (String, String, String) -> Unit,
     onResetDefaults: () -> Unit,
     onDismiss: () -> Unit
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
+
+    var cd70Ssid by remember(config) { mutableStateOf(config.wifiSsid) }
+    var cd70Pass by remember(config) { mutableStateOf(config.wifiPassword) }
+    var cd70Pin by remember(config) { mutableStateOf(config.dashboardPin) }
+
     var wifiIp by remember(config) { mutableStateOf(config.wifiIp) }
     var wifiPort by remember(config) { mutableStateOf(config.wifiPort.toString()) }
     var wifiProtocol by remember(config) { mutableStateOf(config.wifiProtocol) }
-    var httpPath by remember(config) { mutableStateOf(config.httpPath) }
-    var bleService by remember(config) { mutableStateOf(config.bleServiceUuid) }
-    var bleTx by remember(config) { mutableStateOf(config.bleTxCharUuid) }
-    var cmdPwrOn by remember(config) { mutableStateOf(config.cmdPowerOn) }
-    var cmdPwrOff by remember(config) { mutableStateOf(config.cmdPowerOff) }
-    var cmdIndL by remember(config) { mutableStateOf(config.cmdIndicatorLeft) }
-    var cmdIndR by remember(config) { mutableStateOf(config.cmdIndicatorRight) }
-    var cmdIndH by remember(config) { mutableStateOf(config.cmdIndicatorHazard) }
-    var cmdInd0 by remember(config) { mutableStateOf(config.cmdIndicatorOff) }
-    var cmdHlOn by remember(config) { mutableStateOf(config.cmdHeadlightOn) }
-    var cmdHlOff by remember(config) { mutableStateOf(config.cmdHeadlightOff) }
-    var cmdHornOn by remember(config) { mutableStateOf(config.cmdHornOn) }
-    var cmdHornOff by remember(config) { mutableStateOf(config.cmdHornOff) }
+
+    var showConfirmPushDialog by remember { mutableStateOf(false) }
+
+    if (showConfirmPushDialog) {
+        AlertDialog(
+            onDismissRequest = { showConfirmPushDialog = false },
+            title = { Text("Push Settings to Bike ESP32?") },
+            text = {
+                Text(
+                    "This calls /api/settings on the ESP32. The ESP32 will write the new Wi-Fi SSID, Password, and PIN to Preferences and restart."
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showConfirmPushDialog = false
+                        onPushToEsp32(cd70Ssid, cd70Pass, cd70Pin)
+                    },
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = TealPrimary,
+                        contentColor = ObsidianBg
+                    )
+                ) {
+                    Text("Push & Restart ESP32")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showConfirmPushDialog = false }) {
+                    Text("Cancel")
+                }
+            },
+            containerColor = SlateSurfaceElevated,
+            titleContentColor = TextPrimary,
+            textContentColor = TextSecondary
+        )
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -300,6 +419,70 @@ fun Esp32SettingsSheet(
             }
 
             Spacer(modifier = Modifier.height(16.dp))
+
+            // CD70 Firmware Credentials Section
+            SectionHeading(stringResource(R.string.settings_section_cd70))
+            Spacer(modifier = Modifier.height(8.dp))
+
+            OutlinedTextField(
+                value = cd70Ssid,
+                onValueChange = { cd70Ssid = it },
+                label = { Text(stringResource(R.string.settings_cd70_ssid)) },
+                singleLine = true,
+                colors = darkTextFieldColors(),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedTextField(
+                value = cd70Pass,
+                onValueChange = { cd70Pass = it },
+                label = { Text(stringResource(R.string.settings_cd70_pass)) },
+                singleLine = true,
+                colors = darkTextFieldColors(),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+            Spacer(modifier = Modifier.height(10.dp))
+            OutlinedTextField(
+                value = cd70Pin,
+                onValueChange = { value -> cd70Pin = value.filter { it.isDigit() } },
+                label = { Text(stringResource(R.string.settings_cd70_pin)) },
+                singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.NumberPassword),
+                colors = darkTextFieldColors(),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth()
+            )
+
+            Spacer(modifier = Modifier.height(12.dp))
+            OutlinedButton(
+                onClick = { showConfirmPushDialog = true },
+                border = BorderStroke(1.4.dp, TealPrimary),
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+            ) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Icon(
+                        imageVector = Icons.Rounded.Sync,
+                        contentDescription = null,
+                        tint = TealPrimary,
+                        modifier = Modifier.size(18.dp)
+                    )
+                    Text(
+                        text = stringResource(R.string.settings_push_to_esp),
+                        color = TealPrimary,
+                        style = MaterialTheme.typography.labelLarge
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(18.dp))
             SectionHeading(stringResource(R.string.settings_section_wifi))
             Spacer(modifier = Modifier.height(8.dp))
 
@@ -340,59 +523,8 @@ fun Esp32SettingsSheet(
                     modifier = Modifier.weight(0.9f)
                 )
             }
-            if (wifiProtocol == WifiProtocol.HTTP_GET) {
-                Spacer(modifier = Modifier.height(10.dp))
-                OutlinedTextField(
-                    value = httpPath,
-                    onValueChange = { httpPath = it },
-                    label = { Text(stringResource(R.string.settings_wifi_path)) },
-                    singleLine = true,
-                    colors = darkTextFieldColors(),
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
 
-            Spacer(modifier = Modifier.height(18.dp))
-            SectionHeading(stringResource(R.string.settings_section_ble))
-            Spacer(modifier = Modifier.height(8.dp))
-            OutlinedTextField(
-                value = bleService,
-                onValueChange = { bleService = it },
-                label = { Text(stringResource(R.string.settings_ble_service)) },
-                singleLine = true,
-                colors = darkTextFieldColors(),
-                shape = RoundedCornerShape(14.dp),
-                textStyle = MaterialTheme.typography.labelSmall.copy(color = TextPrimary),
-                modifier = Modifier.fillMaxWidth()
-            )
-            Spacer(modifier = Modifier.height(10.dp))
-            OutlinedTextField(
-                value = bleTx,
-                onValueChange = { bleTx = it },
-                label = { Text(stringResource(R.string.settings_ble_tx)) },
-                singleLine = true,
-                colors = darkTextFieldColors(),
-                shape = RoundedCornerShape(14.dp),
-                textStyle = MaterialTheme.typography.labelSmall.copy(color = TextPrimary),
-                modifier = Modifier.fillMaxWidth()
-            )
-
-            Spacer(modifier = Modifier.height(18.dp))
-            SectionHeading(stringResource(R.string.settings_section_commands))
-            Spacer(modifier = Modifier.height(8.dp))
-
-            CommandPairRow("Power ON", cmdPwrOn, { cmdPwrOn = it }, "Power OFF", cmdPwrOff, { cmdPwrOff = it })
-            Spacer(modifier = Modifier.height(8.dp))
-            CommandPairRow("Left", cmdIndL, { cmdIndL = it }, "Right", cmdIndR, { cmdIndR = it })
-            Spacer(modifier = Modifier.height(8.dp))
-            CommandPairRow("Hazard", cmdIndH, { cmdIndH = it }, "Ind OFF", cmdInd0, { cmdInd0 = it })
-            Spacer(modifier = Modifier.height(8.dp))
-            CommandPairRow("Headlight ON", cmdHlOn, { cmdHlOn = it }, "Headlight OFF", cmdHlOff, { cmdHlOff = it })
-            Spacer(modifier = Modifier.height(8.dp))
-            CommandPairRow("Horn Hold", cmdHornOn, { cmdHornOn = it }, "Horn Release", cmdHornOff, { cmdHornOff = it })
-
-            Spacer(modifier = Modifier.height(18.dp))
+            Spacer(modifier = Modifier.height(20.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedButton(
                     onClick = onResetDefaults,
@@ -407,24 +539,14 @@ fun Esp32SettingsSheet(
                 Button(
                     onClick = {
                         onSave(
-                            Esp32Config(
+                            config.copy(
+                                wifiSsid = cd70Ssid.trim().ifBlank { Esp32Config.DEFAULT_WIFI_SSID },
+                                wifiPassword = cd70Pass.ifBlank { Esp32Config.DEFAULT_WIFI_PASSWORD },
+                                dashboardPin = cd70Pin.trim().ifBlank { Esp32Config.DEFAULT_DASHBOARD_PIN },
                                 wifiIp = wifiIp.trim().ifBlank { Esp32Config.DEFAULT_WIFI_IP },
                                 wifiPort = wifiPort.toIntOrNull()?.takeIf { it in 1..65535 }
                                     ?: Esp32Config.DEFAULT_WIFI_PORT,
-                                wifiProtocol = wifiProtocol,
-                                httpPath = httpPath.trim().ifBlank { Esp32Config.DEFAULT_HTTP_PATH },
-                                bleServiceUuid = bleService.trim().ifBlank { Esp32Config.DEFAULT_BLE_SERVICE_UUID },
-                                bleTxCharUuid = bleTx.trim().ifBlank { Esp32Config.DEFAULT_BLE_TX_CHAR_UUID },
-                                cmdPowerOn = cmdPwrOn.trim().ifBlank { "PWR:1" },
-                                cmdPowerOff = cmdPwrOff.trim().ifBlank { "PWR:0" },
-                                cmdIndicatorLeft = cmdIndL.trim().ifBlank { "IND:L" },
-                                cmdIndicatorRight = cmdIndR.trim().ifBlank { "IND:R" },
-                                cmdIndicatorHazard = cmdIndH.trim().ifBlank { "IND:H" },
-                                cmdIndicatorOff = cmdInd0.trim().ifBlank { "IND:0" },
-                                cmdHeadlightOn = cmdHlOn.trim().ifBlank { "HL:1" },
-                                cmdHeadlightOff = cmdHlOff.trim().ifBlank { "HL:0" },
-                                cmdHornOn = cmdHornOn.trim().ifBlank { "HORN:1" },
-                                cmdHornOff = cmdHornOff.trim().ifBlank { "HORN:0" }
+                                wifiProtocol = wifiProtocol
                             )
                         )
                         onDismiss()
@@ -520,38 +642,5 @@ private fun ProtocolChip(
                 color = if (selected) TealPrimary else TextSecondary
             )
         }
-    }
-}
-
-@Composable
-private fun CommandPairRow(
-    leftLabel: String,
-    leftValue: String,
-    onLeftChange: (String) -> Unit,
-    rightLabel: String,
-    rightValue: String,
-    onRightChange: (String) -> Unit
-) {
-    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-        OutlinedTextField(
-            value = leftValue,
-            onValueChange = onLeftChange,
-            label = { Text(leftLabel) },
-            singleLine = true,
-            colors = darkTextFieldColors(),
-            shape = RoundedCornerShape(12.dp),
-            textStyle = MaterialTheme.typography.labelSmall.copy(color = TextPrimary),
-            modifier = Modifier.weight(1f)
-        )
-        OutlinedTextField(
-            value = rightValue,
-            onValueChange = onRightChange,
-            label = { Text(rightLabel) },
-            singleLine = true,
-            colors = darkTextFieldColors(),
-            shape = RoundedCornerShape(12.dp),
-            textStyle = MaterialTheme.typography.labelSmall.copy(color = TextPrimary),
-            modifier = Modifier.weight(1f)
-        )
     }
 }

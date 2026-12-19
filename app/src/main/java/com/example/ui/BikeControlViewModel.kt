@@ -8,6 +8,7 @@ import com.example.data.BluetoothEsp32Client
 import com.example.data.Esp32ConfigStore
 import com.example.data.WifiConnectionEvent
 import com.example.data.WifiEsp32Client
+import com.example.model.BikeStatusResponse
 import com.example.model.BikeUiState
 import com.example.model.CommandLogEntry
 import com.example.model.ConnectionState
@@ -46,10 +47,12 @@ class BikeControlViewModel(application: Application) : AndroidViewModel(applicat
     private val wifiClient = WifiEsp32Client(
         context = application,
         scope = viewModelScope,
-        onConnectionEvent = ::handleWifiEvent
+        onConnectionEvent = ::handleWifiEvent,
+        onBikeStatusUpdate = ::handleBikeStatusUpdate
     )
 
     private var transientMessageJob: Job? = null
+    private var hornPulseJob: Job? = null
 
     init {
         viewModelScope.launch {
@@ -82,11 +85,11 @@ class BikeControlViewModel(application: Application) : AndroidViewModel(applicat
         }
 
         refreshRadioStatuses()
-        if (bluetoothClient.getRadioStatus() == RadioStatus.READY) {
-            bluetoothClient.loadPairedDevices()
-        }
         if (wifiClient.getRadioStatus() == RadioStatus.READY) {
             wifiClient.refreshScanResults()
+        }
+        if (bluetoothClient.getRadioStatus() == RadioStatus.READY) {
+            bluetoothClient.loadPairedDevices()
         }
     }
 
@@ -173,7 +176,8 @@ class BikeControlViewModel(application: Application) : AndroidViewModel(applicat
             }
 
             TransportMode.WIFI -> {
-                if (device.isCurrentWifi || device.isOpenWifi) {
+                // If it is CD70_SMART_BIKE or already connected or open, auto connect
+                if (device.isCd70DefaultSsid || device.isCurrentWifi || device.isOpenWifi) {
                     bluetoothClient.disconnect(notify = false)
                     _uiState.update {
                         it.copy(
@@ -184,7 +188,8 @@ class BikeControlViewModel(application: Application) : AndroidViewModel(applicat
                             )
                         )
                     }
-                    wifiClient.connectToWifiDevice(device, password = "", config = config)
+                    val pass = if (device.isCd70DefaultSsid) config.wifiPassword else ""
+                    wifiClient.connectToWifiDevice(device, password = pass, config = config)
                 } else {
                     _uiState.update { it.copy(pendingWifiPasswordDevice = device) }
                 }
@@ -239,86 +244,225 @@ class BikeControlViewModel(application: Application) : AndroidViewModel(applicat
         wifiClient.connectDirectIp(updatedConfig)
     }
 
-    fun disconnect() {
-        // Safety: stop horn immediately before closing link
-        if (_uiState.value.isHornPressed) {
-            sendCommand(_uiState.value.config.cmdHornOff)
+    fun submitPin(pin: String) {
+        val cleanPin = pin.trim()
+        if (cleanPin.isEmpty()) return
+        val updatedConfig = _uiState.value.config.copy(dashboardPin = cleanPin)
+        configStore.save(updatedConfig)
+        _uiState.update { it.copy(config = updatedConfig, showPinLoginDialog = false) }
+
+        viewModelScope.launch {
+            val result = wifiClient.loginPin(cleanPin, updatedConfig)
+            result.fold(
+                onSuccess = {
+                    _uiState.update { it.copy(isAuthenticated = true) }
+                    showTransientMessage("PIN Verified • Dashboard Connected")
+                    wifiClient.fetchStatus()
+                },
+                onFailure = { err ->
+                    showTransientMessage("Incorrect PIN. Please try again.")
+                    _uiState.update { it.copy(showPinLoginDialog = true) }
+                }
+            )
         }
+    }
+
+    fun dismissPinDialog() {
+        _uiState.update { it.copy(showPinLoginDialog = false) }
+    }
+
+    fun promptPinDialog() {
+        _uiState.update { it.copy(showPinLoginDialog = true) }
+    }
+
+    fun disconnect() {
+        hornPulseJob?.cancel()
+        hornPulseJob = null
         bluetoothClient.disconnect(notify = false)
         wifiClient.disconnect(notify = false)
         _uiState.update {
             it.copy(
                 isHornPressed = false,
+                isAuthenticated = false,
                 connectionState = ConnectionState.Disconnected
             )
         }
     }
 
+    // ---------------- RELAY CONTROL ACTIONS ----------------
+
     fun togglePower(enabled: Boolean) {
-        val config = _uiState.value.config
-        if (enabled) {
-            _uiState.update { it.copy(isPowerOn = true) }
-            sendCommand(config.cmdPowerOn)
-        } else {
-            val wasHorn = _uiState.value.isHornPressed
-            val wasIndicator = _uiState.value.indicatorMode != IndicatorMode.OFF
-            val wasHeadlight = _uiState.value.isHeadlightOn
-            _uiState.update {
-                it.copy(
-                    isPowerOn = false,
-                    indicatorMode = IndicatorMode.OFF,
-                    isHeadlightOn = false,
-                    isHornPressed = false
+        val state = _uiState.value
+        _uiState.update { it.copy(isPowerOn = enabled) }
+
+        val conn = state.connectionState
+        if (conn is ConnectionState.Connected && conn.transport == TransportMode.WIFI) {
+            viewModelScope.launch {
+                val res = wifiClient.setPower(enabled)
+                res.fold(
+                    onSuccess = { status ->
+                        appendLog("/api/power?state=${if (enabled) 1 else 0}", delivered = true, note = "HTTP 200")
+                    },
+                    onFailure = { err ->
+                        appendLog("/api/power", delivered = false, note = err.message ?: "Failed")
+                        showTransientMessage("Power command failed: ${err.message}")
+                    }
                 )
             }
-            if (wasHorn) sendCommand(config.cmdHornOff)
-            if (wasIndicator) sendCommand(config.cmdIndicatorOff)
-            if (wasHeadlight) sendCommand(config.cmdHeadlightOff)
-            sendCommand(config.cmdPowerOff)
+        } else {
+            sendCommand(if (enabled) state.config.cmdPowerOn else state.config.cmdPowerOff)
+        }
+    }
+
+    fun toggleKillSwitch() {
+        val state = _uiState.value
+        val next = !state.isKillSwitchActive
+        _uiState.update { it.copy(isKillSwitchActive = next) }
+
+        val conn = state.connectionState
+        if (conn is ConnectionState.Connected && conn.transport == TransportMode.WIFI) {
+            viewModelScope.launch {
+                val res = wifiClient.setKillSwitch(next)
+                res.fold(
+                    onSuccess = {
+                        appendLog("/api/killSwitch?state=${if (next) 1 else 0}", delivered = true, note = "HTTP 200")
+                        showTransientMessage(if (next) "Engine Kill Switch Engaged" else "Kill Switch Disengaged (RUN)")
+                    },
+                    onFailure = { err ->
+                        appendLog("/api/killSwitch", delivered = false, note = err.message ?: "Failed")
+                        showTransientMessage("Kill switch failed: ${err.message}")
+                    }
+                )
+            }
+        } else {
+            sendCommand(if (next) state.config.cmdKillSwitchOn else state.config.cmdKillSwitchOff)
+            showTransientMessage(if (next) "Engine Kill Switch Engaged" else "Kill Switch Disengaged (RUN)")
         }
     }
 
     fun toggleIndicator(mode: IndicatorMode) {
         val state = _uiState.value
-        if (!state.isPowerOn) {
-            showTransientMessage("Turn Power ON to use indicators")
-            return
-        }
         val next = if (state.indicatorMode == mode) IndicatorMode.OFF else mode
         _uiState.update { it.copy(indicatorMode = next) }
-        val cmd = when (next) {
-            IndicatorMode.OFF -> state.config.cmdIndicatorOff
-            IndicatorMode.LEFT -> state.config.cmdIndicatorLeft
-            IndicatorMode.RIGHT -> state.config.cmdIndicatorRight
-            IndicatorMode.HAZARD -> state.config.cmdIndicatorHazard
+
+        val conn = state.connectionState
+        if (conn is ConnectionState.Connected && conn.transport == TransportMode.WIFI) {
+            viewModelScope.launch {
+                when (next) {
+                    IndicatorMode.OFF -> {
+                        wifiClient.setLeftIndicator(false)
+                        wifiClient.setRightIndicator(false)
+                        wifiClient.setHazard(false)
+                        appendLog("/api/indicators -> OFF", delivered = true, note = "HTTP 200")
+                    }
+                    IndicatorMode.LEFT -> {
+                        wifiClient.setLeftIndicator(true)
+                        appendLog("/api/left?state=1", delivered = true, note = "HTTP 200")
+                    }
+                    IndicatorMode.RIGHT -> {
+                        wifiClient.setRightIndicator(true)
+                        appendLog("/api/right?state=1", delivered = true, note = "HTTP 200")
+                    }
+                    IndicatorMode.HAZARD -> {
+                        wifiClient.setHazard(true)
+                        appendLog("/api/hazard?state=1", delivered = true, note = "HTTP 200")
+                    }
+                }
+            }
+        } else {
+            val cmd = when (next) {
+                IndicatorMode.OFF -> state.config.cmdIndicatorOff
+                IndicatorMode.LEFT -> state.config.cmdIndicatorLeft
+                IndicatorMode.RIGHT -> state.config.cmdIndicatorRight
+                IndicatorMode.HAZARD -> state.config.cmdIndicatorHazard
+            }
+            sendCommand(cmd)
         }
-        sendCommand(cmd)
     }
 
     fun toggleHeadlight() {
         val state = _uiState.value
-        if (!state.isPowerOn) {
-            showTransientMessage("Turn Power ON to use headlight")
-            return
-        }
         val next = !state.isHeadlightOn
         _uiState.update { it.copy(isHeadlightOn = next) }
-        sendCommand(if (next) state.config.cmdHeadlightOn else state.config.cmdHeadlightOff)
+
+        val conn = state.connectionState
+        if (conn is ConnectionState.Connected && conn.transport == TransportMode.WIFI) {
+            viewModelScope.launch {
+                val res = wifiClient.setHeadlight(next)
+                res.fold(
+                    onSuccess = {
+                        appendLog("/api/headlight?state=${if (next) 1 else 0}", delivered = true, note = "HTTP 200")
+                    },
+                    onFailure = { err ->
+                        appendLog("/api/headlight", delivered = false, note = err.message ?: "Failed")
+                        showTransientMessage("Headlight failed: ${err.message}")
+                    }
+                )
+            }
+        } else {
+            sendCommand(if (next) state.config.cmdHeadlightOn else state.config.cmdHeadlightOff)
+        }
+    }
+
+    fun toggleParkingLight() {
+        val state = _uiState.value
+        val next = !state.isParkingLightOn
+        _uiState.update { it.copy(isParkingLightOn = next) }
+
+        val conn = state.connectionState
+        if (conn is ConnectionState.Connected && conn.transport == TransportMode.WIFI) {
+            viewModelScope.launch {
+                val res = wifiClient.setParkingLight(next)
+                res.fold(
+                    onSuccess = {
+                        appendLog("/api/parkingLight?state=${if (next) 1 else 0}", delivered = true, note = "HTTP 200")
+                    },
+                    onFailure = { err ->
+                        appendLog("/api/parkingLight", delivered = false, note = err.message ?: "Failed")
+                        showTransientMessage("Parking light failed: ${err.message}")
+                    }
+                )
+            }
+        } else {
+            sendCommand(if (next) state.config.cmdParkingLightOn else state.config.cmdParkingLightOff)
+        }
     }
 
     fun setHornPressed(pressed: Boolean) {
         val state = _uiState.value
-        if (pressed && !state.isPowerOn) {
-            showTransientMessage("Power on to use the horn")
-            return
-        }
         if (state.isHornPressed == pressed) return
         _uiState.update { it.copy(isHornPressed = pressed) }
-        sendCommand(if (pressed) state.config.cmdHornOn else state.config.cmdHornOff)
+
+        hornPulseJob?.cancel()
+        hornPulseJob = null
+
+        val conn = state.connectionState
+        if (pressed) {
+            if (conn is ConnectionState.Connected && conn.transport == TransportMode.WIFI) {
+                // Sound horn immediately
+                viewModelScope.launch {
+                    wifiClient.triggerHorn()
+                    appendLog("/api/horn?state=1", delivered = true, note = "Horn ON")
+                }
+                // If held longer than 1300ms, pulse again before the 1500ms ESP32 timeout
+                hornPulseJob = viewModelScope.launch {
+                    while (true) {
+                        delay(1200L)
+                        if (!_uiState.value.isHornPressed) break
+                        wifiClient.triggerHorn()
+                    }
+                }
+            } else {
+                sendCommand(state.config.cmdHornOn)
+            }
+        } else {
+            if (conn is ConnectionState.Connected && conn.transport != TransportMode.WIFI) {
+                sendCommand(state.config.cmdHornOff)
+            }
+        }
     }
 
     fun onAppPaused() {
-        // Safety interlock: never allow horn to remain latched when screen pauses
         if (_uiState.value.isHornPressed) {
             setHornPressed(false)
         }
@@ -335,13 +479,60 @@ class BikeControlViewModel(application: Application) : AndroidViewModel(applicat
     fun saveConfig(config: Esp32Config) {
         configStore.save(config)
         _uiState.update { it.copy(config = config) }
-        showTransientMessage("ESP32 settings saved")
+        showTransientMessage("Settings saved")
+    }
+
+    fun uploadSettingsToEsp32(ssid: String, wifiPass: String, loginPin: String) {
+        val conn = _uiState.value.connectionState
+        if (conn !is ConnectionState.Connected || conn.transport != TransportMode.WIFI) {
+            showTransientMessage("Must be connected to CD70 WiFi to push settings")
+            return
+        }
+
+        viewModelScope.launch {
+            val res = wifiClient.updateSettingsOnEsp32(ssid, wifiPass, loginPin)
+            res.fold(
+                onSuccess = {
+                    val updated = _uiState.value.config.copy(
+                        wifiSsid = ssid,
+                        wifiPassword = wifiPass,
+                        dashboardPin = loginPin
+                    )
+                    saveConfig(updated)
+                    showTransientMessage("Settings saved to ESP32. Bike is restarting Wi-Fi.")
+                    disconnect()
+                },
+                onFailure = { err ->
+                    showTransientMessage("Failed to save to ESP32: ${err.message}")
+                }
+            )
+        }
     }
 
     fun resetConfigDefaults() {
         val defaults = Esp32Config()
         configStore.save(defaults)
         _uiState.update { it.copy(config = defaults) }
+        showTransientMessage("Reset to CD70 defaults")
+    }
+
+    private fun handleBikeStatusUpdate(status: BikeStatusResponse) {
+        _uiState.update { state ->
+            val nextIndicator = when {
+                status.hazard -> IndicatorMode.HAZARD
+                status.left -> IndicatorMode.LEFT
+                status.right -> IndicatorMode.RIGHT
+                else -> IndicatorMode.OFF
+            }
+            state.copy(
+                isPowerOn = status.power,
+                isKillSwitchActive = status.killSwitch,
+                isHeadlightOn = status.headlight,
+                isParkingLightOn = status.parkingLight,
+                indicatorMode = nextIndicator,
+                isAuthenticated = true
+            )
+        }
     }
 
     private fun sendCommand(command: String) {
@@ -397,7 +588,8 @@ class BikeControlViewModel(application: Application) : AndroidViewModel(applicat
                             deviceId = event.address,
                             deviceName = event.name,
                             transport = TransportMode.BLUETOOTH,
-                            detail = event.detail
+                            detail = event.detail,
+                            isAuthenticated = true
                         )
                     )
                 }
@@ -438,17 +630,29 @@ class BikeControlViewModel(application: Application) : AndroidViewModel(applicat
                             deviceId = event.id,
                             deviceName = event.name,
                             transport = TransportMode.WIFI,
-                            detail = event.detail
-                        )
+                            detail = event.detail,
+                            isAuthenticated = event.isAuthenticated
+                        ),
+                        isAuthenticated = event.isAuthenticated
                     )
                 }
                 showTransientMessage("Connected to ${event.name}")
+            }
+
+            is WifiConnectionEvent.AuthRequired -> {
+                _uiState.update {
+                    it.copy(
+                        isAuthenticated = false,
+                        showPinLoginDialog = true
+                    )
+                }
             }
 
             is WifiConnectionEvent.Disconnected -> {
                 _uiState.update {
                     it.copy(
                         isHornPressed = false,
+                        isAuthenticated = false,
                         connectionState = ConnectionState.Disconnected
                     )
                 }
@@ -459,6 +663,7 @@ class BikeControlViewModel(application: Application) : AndroidViewModel(applicat
                 _uiState.update {
                     it.copy(
                         isHornPressed = false,
+                        isAuthenticated = false,
                         connectionState = ConnectionState.Error(
                             message = event.message,
                             deviceId = event.id
@@ -471,6 +676,7 @@ class BikeControlViewModel(application: Application) : AndroidViewModel(applicat
     }
 
     override fun onCleared() {
+        hornPulseJob?.cancel()
         bluetoothClient.release()
         wifiClient.release()
         super.onCleared()

@@ -104,18 +104,24 @@ class MainActivity : ComponentActivity() {
                         }
                     },
                     onTogglePower = viewModel::togglePower,
+                    onToggleKillSwitch = viewModel::toggleKillSwitch,
                     onToggleIndicator = viewModel::toggleIndicator,
                     onToggleHeadlight = viewModel::toggleHeadlight,
+                    onToggleParkingLight = viewModel::toggleParkingLight,
                     onHornPressedChange = viewModel::setHornPressed,
                     onOpenSettings = viewModel::openSettings,
                     onCloseSettings = viewModel::closeSettings,
                     onSaveConfig = viewModel::saveConfig,
+                    onPushSettingsToEsp32 = viewModel::uploadSettingsToEsp32,
                     onResetConfigDefaults = viewModel::resetConfigDefaults,
                     onSubmitWifiPassword = viewModel::submitWifiPassword,
                     onDismissWifiPassword = viewModel::dismissWifiPasswordDialog,
                     onOpenDirectIp = viewModel::showDirectIpDialog,
                     onDismissDirectIp = viewModel::dismissDirectIpDialog,
-                    onConnectDirectIp = viewModel::connectDirectIp
+                    onConnectDirectIp = viewModel::connectDirectIp,
+                    onSubmitPin = viewModel::submitPin,
+                    onDismissPinDialog = viewModel::dismissPinDialog,
+                    onPromptPin = viewModel::promptPinDialog
                 )
             }
         }

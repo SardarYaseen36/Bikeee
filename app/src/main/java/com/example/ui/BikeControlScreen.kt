@@ -4,6 +4,7 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Lock
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -44,6 +46,7 @@ import androidx.compose.ui.unit.dp
 import com.example.R
 import com.example.model.BikeUiState
 import com.example.model.ConnectionState
+import com.example.model.Esp32Config
 import com.example.model.IndicatorMode
 import com.example.model.NearbyDevice
 import com.example.model.TransportMode
@@ -52,7 +55,10 @@ import com.example.ui.components.Esp32SettingsSheet
 import com.example.ui.components.HeadlightControlCard
 import com.example.ui.components.HornHoldButton
 import com.example.ui.components.IndicatorControlRow
+import com.example.ui.components.KillSwitchControlCard
 import com.example.ui.components.NearbyDevicesBox
+import com.example.ui.components.ParkingLightControlCard
+import com.example.ui.components.PinLoginDialog
 import com.example.ui.components.PowerControlCard
 import com.example.ui.components.WifiPasswordDialog
 import com.example.ui.theme.DangerCoral
@@ -72,18 +78,24 @@ fun BikeControlScreen(
     onGrantPermission: () -> Unit,
     onEnableRadio: () -> Unit,
     onTogglePower: (Boolean) -> Unit,
+    onToggleKillSwitch: () -> Unit,
     onToggleIndicator: (IndicatorMode) -> Unit,
     onToggleHeadlight: () -> Unit,
+    onToggleParkingLight: () -> Unit,
     onHornPressedChange: (Boolean) -> Unit,
     onOpenSettings: () -> Unit,
     onCloseSettings: () -> Unit,
-    onSaveConfig: (com.example.model.Esp32Config) -> Unit,
+    onSaveConfig: (Esp32Config) -> Unit,
+    onPushSettingsToEsp32: (String, String, String) -> Unit,
     onResetConfigDefaults: () -> Unit,
     onSubmitWifiPassword: (NearbyDevice, String) -> Unit,
     onDismissWifiPassword: () -> Unit,
     onOpenDirectIp: () -> Unit,
     onDismissDirectIp: () -> Unit,
     onConnectDirectIp: (String, Int) -> Unit,
+    onSubmitPin: (String) -> Unit,
+    onDismissPinDialog: () -> Unit,
+    onPromptPin: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val glowColor = when {
@@ -133,7 +145,10 @@ fun BikeControlScreen(
                         overflow = TextOverflow.Ellipsis
                     )
                     Spacer(modifier = Modifier.height(4.dp))
-                    ConnectionStatusLine(connectionState = uiState.connectionState)
+                    ConnectionStatusLine(
+                        connectionState = uiState.connectionState,
+                        onPromptPin = onPromptPin
+                    )
                 }
                 IconButton(
                     onClick = onOpenSettings,
@@ -168,15 +183,23 @@ fun BikeControlScreen(
 
             Spacer(modifier = Modifier.height(16.dp))
 
-            // Power ON/OFF Switch Card
+            // Power ON/OFF Switch Card (BIKE_RELAY_2 GPIO 19)
             PowerControlCard(
                 isPowerOn = uiState.isPowerOn,
                 onToggle = onTogglePower
             )
 
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Kill Switch Card (BIKE_RELAY_1 GPIO 18)
+            KillSwitchControlCard(
+                isKillSwitchActive = uiState.isKillSwitchActive,
+                onToggle = onToggleKillSwitch
+            )
+
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Left | Hazard | Right indicator switches
+            // Left | Hazard | Right indicator switches (RELAY_LEFT GPIO 25, RELAY_RIGHT GPIO 26)
             IndicatorControlRow(
                 isPowerOn = uiState.isPowerOn,
                 indicatorMode = uiState.indicatorMode,
@@ -185,16 +208,24 @@ fun BikeControlScreen(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            // Headlight switch row
+            // Headlight switch row (RELAY_HEADLIGHT GPIO 33)
             HeadlightControlCard(
                 isPowerOn = uiState.isPowerOn,
                 isHeadlightOn = uiState.isHeadlightOn,
                 onToggle = onToggleHeadlight
             )
 
+            Spacer(modifier = Modifier.height(12.dp))
+
+            // Parking Light switch card
+            ParkingLightControlCard(
+                isParkingLightOn = uiState.isParkingLightOn,
+                onToggle = onToggleParkingLight
+            )
+
             Spacer(modifier = Modifier.height(18.dp))
 
-            // Hold-to-use Horn button
+            // Hold-to-use Horn button (RELAY_HORN GPIO 27)
             HornHoldButton(
                 isPowerOn = uiState.isPowerOn,
                 isHornPressed = uiState.isHornPressed,
@@ -234,6 +265,14 @@ fun BikeControlScreen(
         )
     }
 
+    if (uiState.showPinLoginDialog) {
+        PinLoginDialog(
+            initialPin = uiState.config.dashboardPin,
+            onDismiss = onDismissPinDialog,
+            onLogin = onSubmitPin
+        )
+    }
+
     if (uiState.showDirectIpDialog) {
         DirectIpDialog(
             initialIp = uiState.config.wifiIp,
@@ -248,6 +287,7 @@ fun BikeControlScreen(
             config = uiState.config,
             commandLog = uiState.commandLog,
             onSave = onSaveConfig,
+            onPushToEsp32 = onPushSettingsToEsp32,
             onResetDefaults = onResetConfigDefaults,
             onDismiss = onCloseSettings
         )
@@ -255,10 +295,14 @@ fun BikeControlScreen(
 }
 
 @Composable
-private fun ConnectionStatusLine(connectionState: ConnectionState) {
+private fun ConnectionStatusLine(
+    connectionState: ConnectionState,
+    onPromptPin: () -> Unit
+) {
     val dotColor: Color?
     val statusText: String
     val textColor: Color
+    val isNeedsPin = connectionState is ConnectionState.Connected && !connectionState.isAuthenticated
 
     when (connectionState) {
         ConnectionState.Disconnected -> {
@@ -274,13 +318,19 @@ private fun ConnectionStatusLine(connectionState: ConnectionState) {
         }
 
         is ConnectionState.Connected -> {
-            dotColor = TealPrimary
-            statusText = stringResource(
-                R.string.status_connected_via,
-                connectionState.deviceName,
-                connectionState.detail
-            )
-            textColor = TealPrimary
+            if (!connectionState.isAuthenticated) {
+                dotColor = DangerCoral
+                statusText = "PIN Required • Tap to unlock"
+                textColor = DangerCoral
+            } else {
+                dotColor = TealPrimary
+                statusText = stringResource(
+                    R.string.status_connected_via,
+                    connectionState.deviceName,
+                    connectionState.detail
+                )
+                textColor = TealPrimary
+            }
         }
 
         is ConnectionState.Error -> {
@@ -291,6 +341,7 @@ private fun ConnectionStatusLine(connectionState: ConnectionState) {
     }
 
     Row(
+        modifier = if (isNeedsPin) Modifier.clip(RoundedCornerShape(8.dp)).clickable(onClick = onPromptPin) else Modifier,
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
@@ -300,6 +351,14 @@ private fun ConnectionStatusLine(connectionState: ConnectionState) {
                     .size(8.dp)
                     .clip(CircleShape)
                     .background(dotColor)
+            )
+        }
+        if (isNeedsPin) {
+            Icon(
+                imageVector = Icons.Rounded.Lock,
+                contentDescription = null,
+                tint = DangerCoral,
+                modifier = Modifier.size(14.dp)
             )
         }
         Text(

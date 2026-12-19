@@ -34,6 +34,8 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.ArrowForward
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.Block
+import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.PowerSettingsNew
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Icon
@@ -70,6 +72,8 @@ import com.example.R
 import com.example.model.IndicatorMode
 import com.example.ui.theme.AmberContainer
 import com.example.ui.theme.AmberIndicator
+import com.example.ui.theme.DangerCoral
+import com.example.ui.theme.DangerContainer
 import com.example.ui.theme.HairlineBorder
 import com.example.ui.theme.HazardContainer
 import com.example.ui.theme.HazardOrange
@@ -77,6 +81,7 @@ import com.example.ui.theme.HeadlightBeam
 import com.example.ui.theme.HeadlightContainer
 import com.example.ui.theme.SlateSurface
 import com.example.ui.theme.SlateSurfaceElevated
+import com.example.ui.theme.SuccessGreen
 import com.example.ui.theme.SwitchThumbOff
 import com.example.ui.theme.SwitchTrackOff
 import com.example.ui.theme.TealContainer
@@ -167,6 +172,93 @@ fun PowerControlCard(
 }
 
 @Composable
+fun KillSwitchControlCard(
+    isKillSwitchActive: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val borderColor by animateColorAsState(
+        targetValue = if (isKillSwitchActive) DangerCoral else HairlineBorder,
+        animationSpec = tween(220),
+        label = "kill_border"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (isKillSwitchActive) DangerContainer else SlateSurface,
+        animationSpec = tween(220),
+        label = "kill_bg"
+    )
+    val iconColor by animateColorAsState(
+        targetValue = if (isKillSwitchActive) DangerCoral else SuccessGreen,
+        animationSpec = tween(220),
+        label = "kill_icon"
+    )
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                onToggle()
+            }
+            .testTag("kill_switch_card"),
+        shape = RoundedCornerShape(22.dp),
+        color = bgColor,
+        border = BorderStroke(if (isKillSwitchActive) 1.6.dp else 1.5.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 20.dp, vertical = 14.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                Icon(
+                    imageVector = if (isKillSwitchActive) Icons.Rounded.Block else Icons.Rounded.CheckCircle,
+                    contentDescription = stringResource(R.string.cd_kill_switch),
+                    tint = iconColor,
+                    modifier = Modifier.size(26.dp)
+                )
+                Column {
+                    Text(
+                        text = stringResource(R.string.label_kill_switch),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = TextPrimary
+                    )
+                    Text(
+                        text = stringResource(
+                            if (isKillSwitchActive) R.string.kill_switch_killed else R.string.kill_switch_run
+                        ),
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = if (isKillSwitchActive) DangerCoral else TextSecondary
+                    )
+                }
+            }
+
+            Surface(
+                shape = RoundedCornerShape(12.dp),
+                color = if (isKillSwitchActive) DangerCoral.copy(alpha = 0.2f) else SlateSurfaceElevated,
+                border = BorderStroke(1.2.dp, if (isKillSwitchActive) DangerCoral else HairlineBorder)
+            ) {
+                Text(
+                    text = stringResource(
+                        if (isKillSwitchActive) R.string.kill_switch_btn_kill else R.string.kill_switch_btn_run
+                    ),
+                    style = MaterialTheme.typography.labelLarge,
+                    color = if (isKillSwitchActive) DangerCoral else SuccessGreen,
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 8.dp)
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun CockpitToggleSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit
@@ -234,7 +326,7 @@ fun IndicatorControlRow(
             label = stringResource(R.string.label_left),
             icon = Icons.AutoMirrored.Rounded.ArrowBack,
             contentDescription = stringResource(R.string.cd_left_indicator),
-            enabled = isPowerOn,
+            enabled = true,
             isSelected = indicatorMode == IndicatorMode.LEFT,
             isBlinkingLit = (indicatorMode == IndicatorMode.LEFT || indicatorMode == IndicatorMode.HAZARD) && blinkOn,
             activeColor = AmberIndicator,
@@ -248,7 +340,7 @@ fun IndicatorControlRow(
             label = stringResource(R.string.label_hazard),
             icon = Icons.Rounded.WarningAmber,
             contentDescription = stringResource(R.string.cd_hazard_indicator),
-            enabled = isPowerOn,
+            enabled = true,
             isSelected = indicatorMode == IndicatorMode.HAZARD,
             isBlinkingLit = indicatorMode == IndicatorMode.HAZARD && blinkOn,
             activeColor = HazardOrange,
@@ -262,7 +354,7 @@ fun IndicatorControlRow(
             label = stringResource(R.string.label_right),
             icon = Icons.AutoMirrored.Rounded.ArrowForward,
             contentDescription = stringResource(R.string.cd_right_indicator),
-            enabled = isPowerOn,
+            enabled = true,
             isSelected = indicatorMode == IndicatorMode.RIGHT,
             isBlinkingLit = (indicatorMode == IndicatorMode.RIGHT || indicatorMode == IndicatorMode.HAZARD) && blinkOn,
             activeColor = AmberIndicator,
@@ -364,11 +456,10 @@ fun HeadlightControlCard(
     modifier: Modifier = Modifier
 ) {
     val haptic = LocalHapticFeedback.current
-    val active = isPowerOn && isHeadlightOn
+    val active = isHeadlightOn
 
     val borderColor by animateColorAsState(
         targetValue = when {
-            !isPowerOn -> HairlineBorder.copy(alpha = 0.7f)
             active -> HeadlightBeam
             else -> HairlineBorder
         },
@@ -382,7 +473,6 @@ fun HeadlightControlCard(
     )
     val tintColor by animateColorAsState(
         targetValue = when {
-            !isPowerOn -> TextDisabled
             active -> HeadlightBeam
             else -> TextPrimary
         },
@@ -431,7 +521,6 @@ fun HeadlightControlCard(
                 text = stringResource(if (active) R.string.state_on else R.string.state_off),
                 style = MaterialTheme.typography.titleSmall,
                 color = when {
-                    !isPowerOn -> TextDisabled
                     active -> HeadlightBeam
                     else -> TextSecondary
                 }
@@ -448,7 +537,6 @@ private fun HeadlightBeamGlyph(
 ) {
     Canvas(modifier = modifier) {
         val strokeWidth = size.minDimension * 0.095f
-        // D-shaped lamp housing
         val housingLeft = size.width * 0.08f
         val housingTop = size.height * 0.22f
         val housingW = size.width * 0.42f
@@ -472,7 +560,6 @@ private fun HeadlightBeamGlyph(
             style = Stroke(width = strokeWidth, cap = StrokeCap.Round)
         )
 
-        // 3 horizontal light rays
         val rayStartX = size.width * 0.54f
         val rayEndX = size.width * 0.92f
         val rayYs = listOf(0.28f, 0.50f, 0.72f)
@@ -482,6 +569,131 @@ private fun HeadlightBeamGlyph(
                 start = Offset(rayStartX, size.height * yFrac),
                 end = Offset(rayEndX, size.height * yFrac),
                 strokeWidth = strokeWidth,
+                cap = StrokeCap.Round
+            )
+        }
+    }
+}
+
+@Composable
+fun ParkingLightControlCard(
+    isParkingLightOn: Boolean,
+    onToggle: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptic = LocalHapticFeedback.current
+    val active = isParkingLightOn
+
+    val borderColor by animateColorAsState(
+        targetValue = when {
+            active -> AmberIndicator
+            else -> HairlineBorder
+        },
+        animationSpec = tween(200),
+        label = "park_border"
+    )
+    val bgColor by animateColorAsState(
+        targetValue = if (active) AmberContainer else SlateSurface,
+        animationSpec = tween(200),
+        label = "park_bg"
+    )
+    val tintColor by animateColorAsState(
+        targetValue = when {
+            active -> AmberIndicator
+            else -> TextPrimary
+        },
+        animationSpec = tween(200),
+        label = "park_tint"
+    )
+
+    Surface(
+        modifier = modifier
+            .fillMaxWidth()
+            .height(68.dp)
+            .clip(RoundedCornerShape(22.dp))
+            .clickable {
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                onToggle()
+            }
+            .testTag("parking_light_switch_card"),
+        shape = RoundedCornerShape(22.dp),
+        color = bgColor,
+        border = BorderStroke(if (active) 1.6.dp else 1.5.dp, borderColor)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(horizontal = 20.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                ParkingLightGlyph(
+                    color = tintColor,
+                    isOn = active,
+                    modifier = Modifier.size(28.dp)
+                )
+                Text(
+                    text = stringResource(R.string.label_parking_light),
+                    style = MaterialTheme.typography.titleMedium,
+                    color = tintColor
+                )
+            }
+
+            Text(
+                text = stringResource(if (active) R.string.state_on else R.string.state_off),
+                style = MaterialTheme.typography.titleSmall,
+                color = when {
+                    active -> AmberIndicator
+                    else -> TextSecondary
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun ParkingLightGlyph(
+    color: Color,
+    isOn: Boolean,
+    modifier: Modifier = Modifier
+) {
+    Canvas(modifier = modifier) {
+        val strokeWidth = size.minDimension * 0.095f
+        val center = Offset(size.width * 0.45f, size.height * 0.5f)
+        val bulbR = size.minDimension * 0.22f
+
+        if (isOn) {
+            drawCircle(
+                color = color.copy(alpha = 0.28f),
+                radius = bulbR * 1.5f,
+                center = center
+            )
+        }
+        drawCircle(
+            color = color,
+            radius = bulbR,
+            center = center,
+            style = Stroke(width = strokeWidth)
+        )
+
+        val angles = listOf(-60f, -30f, 0f, 30f, 60f)
+        angles.forEach { deg ->
+            val rad = Math.toRadians(deg.toDouble())
+            val startDist = bulbR * 1.35f
+            val endDist = bulbR * 1.95f
+            val startX = center.x + (Math.cos(rad) * startDist).toFloat()
+            val startY = center.y + (Math.sin(rad) * startDist).toFloat()
+            val endX = center.x + (Math.cos(rad) * endDist).toFloat()
+            val endY = center.y + (Math.sin(rad) * endDist).toFloat()
+            drawLine(
+                color = color,
+                start = Offset(startX, startY),
+                end = Offset(endX, endY),
+                strokeWidth = strokeWidth * 0.9f,
                 cap = StrokeCap.Round
             )
         }
@@ -505,16 +717,14 @@ fun HornHoldButton(
     )
     val ringColor by animateColorAsState(
         targetValue = when {
-            !isPowerOn -> HairlineBorder
             isHornPressed -> TealPrimary
-            else -> TealPrimary.copy(alpha = 0.55f)
+            else -> TealPrimary.copy(alpha = 0.65f)
         },
         animationSpec = tween(140),
         label = "horn_ring"
     )
     val iconColor by animateColorAsState(
         targetValue = when {
-            !isPowerOn -> TextDisabled
             isHornPressed -> TealGlow
             else -> TextPrimary
         },
@@ -571,13 +781,9 @@ fun HornHoldButton(
                             Brush.radialGradient(
                                 listOf(TealPrimary.copy(alpha = 0.28f), TealContainer)
                             )
-                        } else if (isPowerOn) {
-                            Brush.radialGradient(
-                                listOf(SlateSurfaceElevated, SlateSurface)
-                            )
                         } else {
                             Brush.radialGradient(
-                                listOf(SlateSurface, SlateSurface)
+                                listOf(SlateSurfaceElevated, SlateSurface)
                             )
                         }
                     )
@@ -590,13 +796,9 @@ fun HornHoldButton(
                         role = Role.Button
                         contentDescription = hornDesc
                     }
-                    .pointerInput(isPowerOn) {
+                    .pointerInput(Unit) {
                         detectTapGestures(
                             onPress = {
-                                if (!isPowerOn) {
-                                    onHornPressedChange(true)
-                                    return@detectTapGestures
-                                }
                                 haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                                 onHornPressedChange(true)
                                 try {
@@ -627,7 +829,7 @@ fun HornHoldButton(
                             letterSpacing = 1.6.sp,
                             fontWeight = FontWeight.Bold
                         ),
-                        color = if (!isPowerOn) TextDisabled else if (isHornPressed) TealGlow else TextPrimary
+                        color = if (isHornPressed) TealGlow else TextPrimary
                     )
                 }
             }
@@ -637,7 +839,6 @@ fun HornHoldButton(
         Text(
             text = stringResource(
                 when {
-                    !isPowerOn -> R.string.horn_hint_off
                     isHornPressed -> R.string.horn_hint_active
                     else -> R.string.horn_hint_ready
                 }
@@ -645,8 +846,7 @@ fun HornHoldButton(
             style = MaterialTheme.typography.bodyLarge,
             color = when {
                 isHornPressed -> TealPrimary
-                isPowerOn -> TextPrimary.copy(alpha = 0.85f)
-                else -> TextSecondary
+                else -> TextPrimary.copy(alpha = 0.85f)
             }
         )
     }
